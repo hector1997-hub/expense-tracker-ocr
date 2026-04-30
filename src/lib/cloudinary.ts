@@ -10,9 +10,11 @@ export async function uploadImage(buffer: Buffer, mimeType: string): Promise<str
   const base64 = buffer.toString("base64");
   const dataUri = `data:${mimeType};base64,${base64}`;
 
+  const resourceType = mimeType === "application/pdf" ? "raw" : "image";
+
   const result = await cloudinary.uploader.upload(dataUri, {
     folder: "expense-tracker/receipts",
-    resource_type: "image",
+    resource_type: resourceType,
   });
 
   return result.secure_url;

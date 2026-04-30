@@ -2,9 +2,8 @@ import { NextResponse } from "next/server";
 import { getSession } from "@/lib/auth";
 import { uploadImage } from "@/lib/cloudinary";
 import { prisma } from "@/lib/prisma";
-import OpenAI from "openai";
-
-const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
+import { getOcrProvider } from "@/lib/ocrProvider";
+import { getLlmProvider } from "@/lib/llmProvider";
 
 export async function POST(req: Request) {
   const session = await getSession();
@@ -25,7 +24,7 @@ export async function POST(req: Request) {
     const bytes = await file.arrayBuffer();
     const buffer = Buffer.from(bytes);
     const base64 = buffer.toString("base64");
-    const mimeType = file.type || "image/jpeg";
+    const mimeType = file.type || (file.name?.endsWith(".pdf") ? "application/pdf" : "image/jpeg");
 
     // Upload to Cloudinary
     let imageUrl: string | null = null;
@@ -39,48 +38,25 @@ export async function POST(req: Request) {
 
     // Get categories from database
     const categories = await prisma.category.findMany({ orderBy: { name: "asc" } });
-    const categoryNames = categories.map((c) => c.name);
+    const categoryNames: string[] = categories.map((c: { name: string }) => c.name);
 
-    // OCR with OpenAI Vision
-    const response = await openai.chat.completions.create({
-      model: "gpt-4o-mini",
-      messages: [
-        {
-          role: "system",
-          content: `Eres un asistente que analiza imagenes de recibos, tickets y facturas. Extrae la informacion y responde SOLO con un JSON valido (sin markdown, sin backticks) con esta estructura:
-{
-  "ocrText": "texto completo extraido del recibo",
-  "amount": numero total (el monto mas alto o el total final),
-  "description": "descripcion corta del gasto (nombre del negocio o concepto principal)",
-  "category": "una de estas categorias: ${categoryNames.join(", ")}",
-  "date": "fecha del recibo en formato YYYY-MM-DD si es visible, o null"
-}
-Si no puedes extraer algun campo, usa null para ese campo. Para category, elige la mas apropiada basandote en el tipo de negocio o productos del recibo.`,
-        },
-        {
-          role: "user",
-          content: [
-            { type: "text", text: "Analiza este recibo y extrae la informacion:" },
-            {
-              type: "image_url",
-              image_url: { url: `data:${mimeType};base64,${base64}`, detail: "high" },
-            },
-          ],
-        },
-      ],
-      max_tokens: 1000,
-      temperature: 0.1,
-    });
+    // OCR with configurable OCR provider
+    const ocrProvider = await getOcrProvider();
+    const ocrResult = await ocrProvider.extract({ imageUrl: imageUrl ?? undefined, base64, mimeType });
+    const ocrText = ocrResult.ocrText ?? "";
 
-    const content = response.choices[0]?.message?.content?.trim() || "";
+    // Use configurable LLM to parse OCR into structured data
+    const llm = await getLlmProvider();
+    const prompt = `Eres un asistente que transforma OCR en un JSON con la estructura { ocrText, amount, description, category, date }. Dado el siguiente texto OCR: "${ocrText.replace(/"/g, '\\"')}". Usa estas categorias: ${categoryNames.join(", ")} . Si no puedes extraer un campo, pon null. Responde SOLO con un JSON valido.`;
+    const llmOutput = await llm.generate(prompt);
 
     let parsed;
     try {
-      const jsonStr = content.replace(/```json?\n?/g, "").replace(/```/g, "").trim();
+      const jsonStr = llmOutput.replace(/```json?\n?/g, "").replace(/```/g, "").trim();
       parsed = JSON.parse(jsonStr);
     } catch {
       return NextResponse.json({
-        ocrText: content,
+        ocrText,
         amount: null,
         description: null,
         category: categoryNames[0] || "Otros",
@@ -90,7 +66,7 @@ Si no puedes extraer algun campo, usa null para ese campo. Para category, elige 
     }
 
     return NextResponse.json({
-      ocrText: parsed.ocrText || content,
+      ocrText: parsed.ocrText || ocrText,
       amount: parsed.amount || null,
       description: parsed.description || null,
       category: categoryNames.includes(parsed.category) ? parsed.category : categoryNames[0] || "Otros",
