@@ -11,8 +11,15 @@ export interface OcrProvider {
 
 // Factory to instantiate the configured OCR provider
 export async function getOcrProvider(): Promise<OcrProvider> {
-  const provider = (process.env.OCR_PROVIDER || "generic").toLowerCase();
+  const provider = (process.env.OCR_PROVIDER || "llm").toLowerCase();
+  
   switch (provider) {
+    case "llm":
+    case "llm-vision": {
+      // Usar el LLM configurado (OpenAI, OpenRouter, etc.) con vision
+      const { LlmVisionOcrProvider } = await import("./ocrProviders/llm-vision-ocr");
+      return new LlmVisionOcrProvider();
+    }
     case "generic": {
       const { GenericOcrProvider } = await import("./ocrProviders/generic-ocr");
       const url = process.env.OCR_API_URL;
@@ -21,6 +28,6 @@ export async function getOcrProvider(): Promise<OcrProvider> {
       return new GenericOcrProvider({ url, apiKey });
     }
     default:
-      throw new Error(`OCR provider '${provider}' no soportado`);
+      throw new Error(`OCR provider '${provider}' no soportado. Usa: llm, generic`);
   }
 }

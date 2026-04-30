@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { getSession } from "@/lib/auth";
-import { uploadImage } from "@/lib/cloudinary";
+import { getStorageProvider } from "@/lib/storageProvider";
 import { prisma } from "@/lib/prisma";
 import { getOcrProvider } from "@/lib/ocrProvider";
 import { getLlmProvider } from "@/lib/llmProvider";
@@ -9,8 +9,13 @@ export async function POST(req: Request) {
   const session = await getSession();
   if (!session) return NextResponse.json({ error: "No autenticado" }, { status: 401 });
 
-  if (!process.env.OPENAI_API_KEY) {
+  // Validar que haya un LLM configurado
+  const llmProvider = process.env.LLM_PROVIDER || "openai";
+  if (llmProvider === "openai" && !process.env.OPENAI_API_KEY) {
     return NextResponse.json({ error: "OPENAI_API_KEY no configurada" }, { status: 500 });
+  }
+  if (llmProvider === "openrouter" && !process.env.OPENROUTER_API_KEY) {
+    return NextResponse.json({ error: "OPENROUTER_API_KEY no configurada" }, { status: 500 });
   }
 
   try {
@@ -26,14 +31,16 @@ export async function POST(req: Request) {
     const base64 = buffer.toString("base64");
     const mimeType = file.type || (file.name?.endsWith(".pdf") ? "application/pdf" : "image/jpeg");
 
-    // Upload to Cloudinary
+    // Upload to configured storage provider
     let imageUrl: string | null = null;
-    if (process.env.CLOUDINARY_CLOUD_NAME) {
-      try {
-        imageUrl = await uploadImage(buffer, mimeType);
-      } catch (err) {
-        console.error("Cloudinary upload error:", err);
+    try {
+      const storage = await getStorageProvider();
+      imageUrl = await storage.upload(buffer, mimeType);
+      if (imageUrl) {
+        console.log(`SUCCESS: Archivo guardado con ${storage.name}: ${imageUrl}`);
       }
+    } catch (err) {
+      console.error("Storage upload error:", err);
     }
 
     // Get categories from database
